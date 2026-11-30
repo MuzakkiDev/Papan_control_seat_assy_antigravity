@@ -160,12 +160,31 @@ let selectedForDelete = [],
 let codeReader = null,
   isCameraPaused = false;
 
+function formatLocalYmd(val) {
+  if (!val) return "";
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}\s/.test(s)) return s.slice(0, 10);
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return s;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatLocalDateTime(val) {
+  if (!val) return "-";
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)) return s;
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return s;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+}
+
 function normalizeTransactionRecord(k) {
   if (!k) return k;
   // Jika kolom tergeser di Google Sheets: Part_Number berisi tanggal ISO dan qty berisi nama Part
   if (
     k.Part_Number &&
-    String(k.Part_Number).includes("T") &&
+    /^\d{4}-\d{2}-\d{2}T/.test(String(k.Part_Number).trim()) &&
     k.qty &&
     typeof k.qty === "string" &&
     isNaN(Number(k.qty))
@@ -386,12 +405,14 @@ function resolveCustomerDisplay(custCode) {
   )
     return "-";
   const cleanCode = String(custCode).trim();
+  const cleanLow = cleanCode.toLowerCase();
   const found = (appData.customer || []).find(
     (c) =>
-      String(c.id_customer).trim().toLowerCase() === cleanCode.toLowerCase() ||
-      String(c.nama_customer).trim().toLowerCase() === cleanCode.toLowerCase(),
+      String(c.id_customer || "").trim().toLowerCase() === cleanLow ||
+      String(c.nama_customer || "").trim().toLowerCase() === cleanLow ||
+      String(c.nama_perusahaan || "").trim().toLowerCase() === cleanLow,
   );
-  return found ? found.nama_customer || found.id_customer : cleanCode;
+  return found ? found.id_customer || found.nama_customer || found.nama_perusahaan : cleanCode;
 }
 
 function extractCustomerFromCatatan(catatan) {
@@ -1032,6 +1053,7 @@ function buildSeatAssyControlDataset() {
         new Date(k.tanggal || k.created_at).getTime() >= effectiveOutStartMs,
     );
     const customerMap = new Map();
+    let unassignedQtyDay = 0;
 
     relatedOrders.forEach((ord) => {
       const cName = resolveCustomerDisplay(ord.id_customer);
@@ -1042,20 +1064,24 @@ function buildSeatAssyControlDataset() {
           qty_day:
             (customerMap.get(key)?.qty_day || 0) + (Number(ord.qty_order) || 0),
         });
+      } else {
+        unassignedQtyDay += Number(ord.qty_order) || 0;
       }
     });
     const localMap = getLocalMultiCustMap(partNum);
-    Object.keys(localMap).forEach((cRaw) => {
-      const cName = resolveCustomerDisplay(cRaw);
-      if (cName && cName !== "-") {
-        const key = cName.toLowerCase();
-        if (!customerMap.has(key))
-          customerMap.set(key, {
-            name: cName,
-            qty_day: Number(localMap[cRaw]) || 0,
-          });
-      }
-    });
+    if (relatedOrders.length === 0) {
+      Object.keys(localMap).forEach((cRaw) => {
+        const cName = resolveCustomerDisplay(cRaw);
+        if (cName && cName !== "-") {
+          const key = cName.toLowerCase();
+          if (!customerMap.has(key))
+            customerMap.set(key, {
+              name: cName,
+              qty_day: Number(localMap[cRaw]) || 0,
+            });
+        }
+      });
+    }
     partOutLogs.forEach((k) => {
       const extractedCust = extractCustomerFromCatatan(k.catatan);
       if (extractedCust && extractedCust !== "-") {
@@ -1074,24 +1100,18 @@ function buildSeatAssyControlDataset() {
           localStorage.getItem("cust_map_" + partNum) ||
           "-",
       );
-      const fallbackQtyDay = relatedOrders.reduce(
-        (s, o) => s + (Number(o.qty_order) || 0),
-        0,
-      );
       customerMap.set(fallbackCust.toLowerCase(), {
         name: fallbackCust,
-        qty_day: fallbackQtyDay,
+        qty_day: unassignedQtyDay,
       });
+    } else if (unassignedQtyDay > 0) {
+      const firstEntry = customerMap.values().next().value;
+      if (firstEntry) firstEntry.qty_day += unassignedQtyDay;
     }
 
-    let totalQtyDayAllCust = 0;
-    customerMap.forEach((val) => {
-      totalQtyDayAllCust += val.qty_day;
-    });
-    const variancePart = currentStock + assyFsg - totalQtyDayAllCust;
     const custEntries = Array.from(customerMap.values());
-
-    custEntries.forEach((custObj, idx) => {
+    let totalDemandAllCust = 0;
+    const custComputed = custEntries.map((custObj, idx) => {
       const qtyOutCust = partOutLogs
         .filter((k) => {
           const logCust = extractCustomerFromCatatan(k.catatan);
@@ -1100,6 +1120,17 @@ function buildSeatAssyControlDataset() {
           return idx === 0;
         })
         .reduce((sum, k) => sum + (Number(k.qty) || 0), 0);
+      const sisaDelCust = Math.max(0, custObj.qty_day - qtyOutCust);
+      totalDemandAllCust += Math.max(custObj.qty_day, qtyOutCust);
+      return {
+        custObj,
+        qtyOutCust,
+        sisaDelCust,
+      };
+    });
+    const variancePart = currentStock + assyFsg - totalDemandAllCust;
+
+    custComputed.forEach(({ custObj, qtyOutCust, sisaDelCust }) => {
       list.push({
         Customer: custObj.name,
         CustomerCount: custEntries.length,
@@ -1109,7 +1140,7 @@ function buildSeatAssyControlDataset() {
         stock: currentStock,
         qty_day: custObj.qty_day,
         qty_out: qtyOutCust,
-        sisa_del: Math.max(0, custObj.qty_day - qtyOutCust),
+        sisa_del: sisaDelCust,
         assy_fsg: assyFsg,
         variance: variancePart,
       });
@@ -1345,8 +1376,9 @@ function promptUpdateCustomerPart(partNumber, currentCust, custCount = 1) {
     return showToast("info", "Info", "Tambahkan data di Master Customer dulu!");
   let optionsHtml = `<option value="-">-- Kosongkan --</option>`;
   appData.customer.forEach((c) => {
-    const val = c.nama_customer || c.id_customer;
-    optionsHtml += `<option value="${val}" ${String(val).toLowerCase() === String(currentCust).toLowerCase() ? "selected" : ""}>${c.nama_customer ? `${c.nama_customer} (${c.id_customer})` : c.id_customer}</option>`;
+    const val = c.id_customer || c.nama_customer || c.nama_perusahaan;
+    const label = c.nama_perusahaan || c.nama_customer;
+    optionsHtml += `<option value="${val}" ${String(val).toLowerCase() === String(currentCust).toLowerCase() ? "selected" : ""}>${label ? `${label} (${c.id_customer})` : c.id_customer}</option>`;
   });
 
   swalUI
@@ -1394,6 +1426,9 @@ function promptUpdateCustomerPart(partNumber, currentCust, custCount = 1) {
           isProcessing = false;
           Swal.close();
           if (r.success) {
+            if (res.value.mode === "UPDATE" || res.value.mode === "DELETE_ROW") {
+              removeLocalMultiCustTarget(partNumber, currentCust);
+            }
             showToast("success", "Tersimpan!");
             refreshAllData();
           } else {
@@ -2105,10 +2140,9 @@ function populateCustomerDropdown(selectEl, selectedVal = "-") {
   const isBatch = selectEl.id === "batchSelectCustomer";
   let html = `<option value="-">${isBatch ? "-- Sesuai Default Barang --" : "-- Pilih Customer --"}</option>`;
   (appData.customer || []).forEach((c) => {
-    const val = c.nama_customer || c.id_customer;
-    const label = c.nama_customer
-      ? `${c.nama_customer} (${c.id_customer})`
-      : c.id_customer;
+    const val = c.id_customer || c.nama_customer || c.nama_perusahaan;
+    const namaCust = c.nama_perusahaan || c.nama_customer;
+    const label = namaCust ? `${namaCust} (${c.id_customer})` : c.id_customer;
     const isSel =
       String(val).toLowerCase() === String(selectedVal).toLowerCase() ||
       String(c.id_customer).toLowerCase() === String(selectedVal).toLowerCase()
@@ -2483,7 +2517,7 @@ function renderCustomerTable(keyword = "") {
   tbody.innerHTML = dataset
     .map(
       (c) =>
-        `<tr class="hover:bg-black/5 transition-colors bg-white/40"><td class="font-bold text-gray-900">${c.id_customer}</td><td class="text-left font-medium text-gray-700">${c.nama_customer}</td><td class="text-left text-gray-500">${c.alamat || "-"}</td><td class="text-right"><div class="flex items-center justify-end gap-1.5"><button onclick="editCustomer('${c.id_customer}')" class="w-8 h-8 rounded-full glass-btn text-gray-500 hover:text-blue-500 flex items-center justify-center"><i class="fa-solid fa-pen text-xs"></i></button><button onclick="deleteCustomer('${c.id_customer}', '${c.nama_customer}')" class="w-8 h-8 rounded-full glass-btn text-gray-500 hover:text-red-500 flex items-center justify-center"><i class="fa-solid fa-trash-can text-xs"></i></button></div></td></tr>`,
+        `<tr class="hover:bg-black/5 transition-colors bg-white/40"><td class="font-bold text-gray-900">${c.id_customer}</td><td class="text-left font-medium text-gray-700">${c.nama_perusahaan || c.nama_customer || "-"}</td><td class="text-left text-gray-500">${c.alamat || "-"}</td><td class="text-right"><div class="flex items-center justify-end gap-1.5"><button onclick="editCustomer('${c.id_customer}')" class="w-8 h-8 rounded-full glass-btn text-gray-500 hover:text-blue-500 flex items-center justify-center"><i class="fa-solid fa-pen text-xs"></i></button><button onclick="deleteCustomer('${c.id_customer}', '${c.nama_perusahaan || c.nama_customer || c.id_customer}')" class="w-8 h-8 rounded-full glass-btn text-gray-500 hover:text-red-500 flex items-center justify-center"><i class="fa-solid fa-trash-can text-xs"></i></button></div></td></tr>`,
     )
     .join("");
 }
@@ -2549,9 +2583,13 @@ function renderArsipHarianTable() {
   const tglFilter = document.getElementById("filterTanggalArsip")?.value || "";
   const partKw = (document.getElementById("searchArsipPart")?.value || "").trim().toLowerCase();
 
-  let rows = (appData.arsip || []).slice();
+  let rows = (appData.arsip || []).map((r) => ({
+    ...r,
+    _tglNorm: formatLocalYmd(r.tanggal_operasi),
+    _waktuNorm: formatLocalDateTime(r.waktu_tutup_buku),
+  }));
   if (tglFilter) {
-    rows = rows.filter((r) => String(r.tanggal_operasi || "").startsWith(tglFilter));
+    rows = rows.filter((r) => r._tglNorm === tglFilter);
   }
   if (partKw) {
     rows = rows.filter(
@@ -2561,7 +2599,7 @@ function renderArsipHarianTable() {
     );
   }
 
-  rows.sort((a, b) => String(b.waktu_tutup_buku || "").localeCompare(String(a.waktu_tutup_buku || "")));
+  rows.sort((a, b) => String(b._waktuNorm || "").localeCompare(String(a._waktuNorm || "")));
 
   if (rows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="11" class="py-12 text-center text-gray-400">Belum ada data arsip tutup buku...</td></tr>`;
@@ -2576,8 +2614,8 @@ function renderArsipHarianTable() {
         ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">MANUAL</span>`
         : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">AUTO 08:00</span>`;
     html += `<tr class="hover:bg-slate-50 transition-colors border-b border-slate-200">
-      <td class="text-center font-semibold text-slate-700">${r.tanggal_operasi || "-"}</td>
-      <td class="text-center text-slate-500 text-[11px]">${r.waktu_tutup_buku || "-"}</td>
+      <td class="text-center font-semibold text-slate-700">${r._tglNorm || "-"}</td>
+      <td class="text-center text-slate-500 text-[11px]">${r._waktuNorm || "-"}</td>
       <td class="font-bold text-slate-900">${r.Part_Number || "-"}<div class="text-[10px] text-slate-400 font-normal truncate">${r.nama_barang || "-"}</div></td>
       <td class="text-center font-semibold text-slate-700">${r.Customer || "-"}</td>
       <td class="text-center font-bold text-blue-700 tabular-nums">${fmt(r.stok_awal)}</td>
@@ -2601,6 +2639,7 @@ function renderRiwayatTable() {
   const isMatchMonth = (dateStr) => {
     if (!fBulan) return true;
     const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return false;
     return (
       d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") ===
       fBulan
@@ -2869,7 +2908,7 @@ async function exportToExcel(tipe) {
     );
   let dataToExport = [],
     filename = "";
-  const dateStr = new Date().toISOString().split("T")[0];
+  const dateStr = formatLocalYmd(new Date());
   if (tipe === "PapanKontrol") {
     const keyword =
       document.getElementById("globalSearchInput")?.value.toLowerCase() || "";
@@ -2907,6 +2946,7 @@ async function exportToExcel(tipe) {
     const isMatchMonth = (dateString) => {
       if (!filterBulan) return true;
       const d = new Date(dateString);
+      if (isNaN(d.getTime())) return false;
       return (
         d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") ===
         filterBulan
@@ -2915,15 +2955,17 @@ async function exportToExcel(tipe) {
     let logs = [];
     if (filterTipe === "ALL" || filterTipe === "IN")
       appData.masuk.forEach((m) => {
-        if (isMatchMonth(m.tanggal || m.created_at))
+        if (isMatchMonth(m.tanggal || m.created_at)) {
+          const isTarget = m.catatan && String(m.catatan).includes("QTY/DAY");
           logs.push({
             Waktu: new Date(m.tanggal || m.created_at),
-            Tipe: "MASUK (IN)",
+            Tipe: isTarget ? "TARGET (QTY/DAY)" : "MASUK (IN)",
             Part_Number: m.Part_Number,
             Qty: m.qty,
             Petugas: m.petugas,
             Catatan: m.catatan,
           });
+        }
       });
     if (filterTipe === "ALL" || filterTipe === "OUT")
       appData.keluar.forEach((k) => {
@@ -2953,9 +2995,13 @@ async function exportToExcel(tipe) {
   } else if (tipe === "ArsipHarian") {
     const tglFilter = document.getElementById("filterTanggalArsip")?.value || "";
     const partKw = (document.getElementById("searchArsipPart")?.value || "").trim().toLowerCase();
-    let rows = (appData.arsip || []).slice();
+    let rows = (appData.arsip || []).map((r) => ({
+      ...r,
+      _tglNorm: formatLocalYmd(r.tanggal_operasi),
+      _waktuNorm: formatLocalDateTime(r.waktu_tutup_buku),
+    }));
     if (tglFilter) {
-      rows = rows.filter((r) => String(r.tanggal_operasi || "").startsWith(tglFilter));
+      rows = rows.filter((r) => r._tglNorm === tglFilter);
     }
     if (partKw) {
       rows = rows.filter(
@@ -2964,21 +3010,29 @@ async function exportToExcel(tipe) {
           String(r.Customer || "").toLowerCase().includes(partKw),
       );
     }
-    rows.sort((a, b) => String(b.waktu_tutup_buku || "").localeCompare(String(a.waktu_tutup_buku || "")));
-    dataToExport = rows.map((r) => ({
-      "Tgl Operasi": r.tanggal_operasi || "-",
-      "Waktu Tutup Buku": r.waktu_tutup_buku || "-",
-      "Part Number": r.Part_Number || "-",
-      "Nama Barang": r.nama_barang || "-",
-      Customer: r.Customer || "-",
-      "Stok Awal (Pcs)": Number(r.stok_awal) || 0,
-      "QTY/DAY (Pcs)": Number(r.qty_day) || 0,
-      "QTY OUT (Pcs)": Number(r.qty_out) || 0,
-      "SISA DEL (Pcs)": Number(r.sisa_del) || 0,
-      "ASSY FSG (Pcs)": Number(r.assy_fsg) || 0,
-      "Stok Akhir (Pcs)": Number(r.stok_akhir) || 0,
-      Mode: r.mode_rollover || "-",
-    }));
+    rows.sort((a, b) => String(b._waktuNorm || "").localeCompare(String(a._waktuNorm || "")));
+    dataToExport = rows.map((r) => {
+      const sAwal = Number(r.stok_awal) || 0;
+      const qDay = Number(r.qty_day) || 0;
+      const qOut = Number(r.qty_out) || 0;
+      const aFsg = Number(r.assy_fsg) || 0;
+      const varians = sAwal + aFsg - Math.max(qDay, qOut);
+      return {
+        "Tgl Operasi": r._tglNorm || "-",
+        "Waktu Tutup Buku": r._waktuNorm || "-",
+        "Part Number": r.Part_Number || "-",
+        "Nama Barang": r.nama_barang || "-",
+        Customer: r.Customer || "-",
+        "Stok Awal (Pcs)": sAwal,
+        "QTY/DAY (Pcs)": qDay,
+        "QTY OUT (Pcs)": qOut,
+        "SISA DEL (Pcs)": Number(r.sisa_del) || 0,
+        "ASSY FSG (Pcs)": aFsg,
+        "Varians [+/-]": varians,
+        "Stok Akhir (Pcs)": Number(r.stok_akhir) || 0,
+        Mode: r.mode_rollover || "-",
+      };
+    });
     filename = "Arsip_Tutup_Buku_" + (tglFilter || dateStr) + ".xlsx";
   }
   if (dataToExport.length === 0)
@@ -3159,7 +3213,7 @@ function editCustomer(idCust) {
     currentLang === "zh" ? "编辑客户" : "Edit Customer";
   document.getElementById("mcId").value = cust.id_customer;
   document.getElementById("mcId").readOnly = true;
-  document.getElementById("mcNama").value = cust.nama_customer || "";
+  document.getElementById("mcNama").value = cust.nama_perusahaan || cust.nama_customer || "";
   document.getElementById("mcKontak").value = cust.kontak || "";
   document.getElementById("mcAlamat").value = cust.alamat || "";
   document.getElementById("modalMasterCustomer").classList.remove("hidden");

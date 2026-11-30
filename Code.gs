@@ -338,8 +338,8 @@ function checkAndRunDailyRollover(isForce, opKey) {
         if (currentStok !== 0 || totalQtyDay !== 0 || totalQtyOut !== 0 || currentAssy !== 0 || newOpeningStock !== 0) {
           arsipRowsToAdd.push({
             id: generateId(),
-            tanggal_operasi: tglOperasiArsip,
-            waktu_tutup_buku: waktuTutup,
+            tanggal_operasi: "'" + tglOperasiArsip,
+            waktu_tutup_buku: "'" + waktuTutup,
             Part_Number: partNum,
             nama_barang: item.nama_barang || "-",
             Customer: custList.length > 0 ? custList.join(", ") : "-",
@@ -541,9 +541,24 @@ function apiUpdateAssyFsg(payload) {
   return { success: false, message: "Part Number tidak ditemukan" };
 }
 
+function normalizeCustomerKey(custVal, custRows) {
+  var raw = String(custVal || "").trim();
+  if (!raw || raw === "-" || raw === "undefined" || raw === "null") return "";
+  var low = raw.toLowerCase();
+  for (var i = 0; i < custRows.length; i++) {
+    var cid = String(custRows[i].id_customer || "").trim();
+    var cname = String(custRows[i].nama_customer || custRows[i].nama_perusahaan || "").trim();
+    if (cid.toLowerCase() === low || (cname && cname.toLowerCase() === low)) {
+      return cid || raw;
+    }
+  }
+  return raw;
+}
+
 function apiUpdateQtyDay(payload) {
   var partNumber = String(payload.partNumber || "").trim();
-  var custTarget = String(payload.customer || "").trim();
+  var custRows = getTableRows("Master_Customer");
+  var custTarget = normalizeCustomerKey(payload.customer, custRows) || String(payload.customer || "").trim();
   var qty = Number(payload.qty) || 0;
   var diff = Number(payload.diff) || 0;
   var petugas = String(payload.petugas || "");
@@ -555,7 +570,8 @@ function apiUpdateQtyDay(payload) {
   for (var i = 0; i < orders.length; i++) {
     if (String(orders[i].Part_Number || "").trim() === partNumber) {
       partOrders.push(orders[i]);
-      if (String(orders[i].id_customer || "").toLowerCase() === custTarget.toLowerCase()) {
+      var ordCustKey = normalizeCustomerKey(orders[i].id_customer, custRows) || String(orders[i].id_customer || "").trim();
+      if (ordCustKey.toLowerCase() === custTarget.toLowerCase()) {
         matchedOrder = orders[i];
       }
     }
@@ -598,6 +614,7 @@ function apiBulkUpdateQtyDay(payload) {
     return { success: false, message: "Tidak ada data target untuk disimpan" };
   }
 
+  var custRows = getTableRows("Master_Customer");
   var orders = getTableRows("List_Order");
   var logRows = [];
   var nowIso = new Date().toISOString();
@@ -605,7 +622,7 @@ function apiBulkUpdateQtyDay(payload) {
   for (var idx = 0; idx < items.length; idx++) {
     var entry = items[idx];
     var partNumber = String(entry.partNumber || "").trim();
-    var custTarget = String(entry.customer || "").trim();
+    var custTarget = normalizeCustomerKey(entry.customer, custRows) || String(entry.customer || "").trim();
     var qty = Number(entry.qty) || 0;
     var diff = Number(entry.diff) || 0;
     if (!partNumber || qty < 0) continue;
@@ -615,7 +632,8 @@ function apiBulkUpdateQtyDay(payload) {
     for (var i = 0; i < orders.length; i++) {
       if (String(orders[i].Part_Number || "").trim() === partNumber) {
         partOrders.push(orders[i]);
-        if (String(orders[i].id_customer || "").toLowerCase() === custTarget.toLowerCase()) {
+        var ordCustKey = normalizeCustomerKey(orders[i].id_customer, custRows) || String(orders[i].id_customer || "").trim();
+        if (ordCustKey.toLowerCase() === custTarget.toLowerCase()) {
           matchedOrder = orders[i];
         }
       }
