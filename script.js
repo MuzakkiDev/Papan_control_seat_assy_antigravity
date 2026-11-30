@@ -1128,7 +1128,10 @@ function buildSeatAssyControlDataset() {
         sisaDelCust,
       };
     });
-    const variancePart = currentStock + assyFsg - totalDemandAllCust;
+    const hasDailyActivity = totalDemandAllCust > 0 || assyFsg !== 0;
+    const variancePart = hasDailyActivity
+      ? currentStock + assyFsg - totalDemandAllCust
+      : 0;
 
     custComputed.forEach(({ custObj, qtyOutCust, sisaDelCust }) => {
       list.push({
