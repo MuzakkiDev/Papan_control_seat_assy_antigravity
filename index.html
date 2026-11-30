@@ -1444,6 +1444,14 @@
           </div>
         </div>
         <div class="p-8">
+          <div id="wrapperSelectCustomer" class="mb-5 hidden">
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Tujuan Pengiriman (Customer)</label>
+            <select
+              id="smSelectCustomer"
+              onchange="handleChangeScannerCustomer(this.value)"
+              class="glass-input w-full rounded-2xl px-4 py-2.5 text-sm font-semibold text-gray-800 cursor-pointer"
+            ></select>
+          </div>
           <div class="flex items-center justify-center gap-6 mb-8">
             <button
               onclick="adjSmartQty(-1)"

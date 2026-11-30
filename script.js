@@ -2158,7 +2158,7 @@ function populateCustomerDropdown(selectEl, selectedVal = "-") {
 
 function handleChangeScannerCustomer(val) {
   const badge = document.getElementById("smInfoCustomer");
-  if (badge) badge.innerText = "TUJUAN: " + (val && val !== "-" ? val : "-");
+  if (badge) badge.innerText = val && val !== "-" ? val : "-";
   if (activeScannedPart) {
     const matchingRow = appData.seatAssyControl.find(
       (item) =>
@@ -2208,8 +2208,8 @@ function processSmartScanCamera(scannedCode) {
     custDisplay,
   );
 
-  document.getElementById("smInfoCustomer").innerText =
-    "TUJUAN: " + custDisplay;
+  const elCust = document.getElementById("smInfoCustomer");
+  if (elCust) elCust.innerText = custDisplay;
   document.getElementById("smInfoRell").innerText = foundData.No_Rel;
   document.getElementById("smInfoPart").innerText = foundData.Part_Number;
   document.getElementById("smInfoNama").innerText = foundData.nama_barang;
@@ -2222,17 +2222,17 @@ function processSmartScanCamera(scannedCode) {
     btnAssy = document.getElementById("btnGroupAssy"),
     wrapCust = document.getElementById("wrapperSelectCustomer");
   if (currentUser.role === "Admin") {
-    btnWH.classList.remove("hidden");
-    btnAssy.classList.remove("hidden");
-    wrapCust.classList.remove("hidden");
+    if (btnWH) btnWH.classList.remove("hidden");
+    if (btnAssy) btnAssy.classList.remove("hidden");
+    if (wrapCust) wrapCust.classList.remove("hidden");
   } else if (currentUser.role === "Produksi") {
-    btnWH.classList.add("hidden");
-    btnAssy.classList.remove("hidden");
-    wrapCust.classList.add("hidden");
+    if (btnWH) btnWH.classList.add("hidden");
+    if (btnAssy) btnAssy.classList.remove("hidden");
+    if (wrapCust) wrapCust.classList.add("hidden");
   } else {
-    btnWH.classList.remove("hidden");
-    btnAssy.classList.add("hidden");
-    wrapCust.classList.remove("hidden");
+    if (btnWH) btnWH.classList.remove("hidden");
+    if (btnAssy) btnAssy.classList.add("hidden");
+    if (wrapCust) wrapCust.classList.remove("hidden");
   }
   document.getElementById("modalSmartAction").classList.remove("hidden");
 }
